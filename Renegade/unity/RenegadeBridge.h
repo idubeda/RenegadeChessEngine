@@ -21,6 +21,10 @@ int renegade_search(int depth, int movetime_ms, char* best_move, int buffer_size
 // Zero disables a limit; at least one must be positive. The first depth always completes.
 int renegade_search_with_nodes(int depth, int movetime_ms, int64_t nodes, int64_t softnodes,
 	char* best_move, int buffer_size, int* score_cp, int* depth_reached);
+// WDL values are model estimates per 1000 from the root side to move.
+int renegade_search_with_analysis(int depth, int movetime_ms, int64_t nodes, int64_t softnodes,
+	char* best_move, int best_move_size, char* pv, int pv_size,
+	int* score_cp, int* depth_reached, int* win, int* draw, int* loss);
 int renegade_static_eval_cp(void);
 void renegade_stop_search(void);
 

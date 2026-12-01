@@ -1,4 +1,6 @@
 #include "RenegadeBridge.h"
+#include "../Search.h"
+#include "../Utils.h"
 
 #include <atomic>
 #include <cassert>
@@ -7,6 +9,15 @@
 #include <thread>
 
 int main() {
+	const auto [neutralWin, neutralDraw, neutralLoss] = GetWDL(0, 64);
+	assert(neutralWin == neutralLoss);
+	assert(neutralWin + neutralDraw + neutralLoss == 1000);
+	const auto [win, draw, loss] = GetWDL(363, 64);
+	const auto [reverseWin, reverseDraw, reverseLoss] = GetWDL(-363, 64);
+	assert(win == reverseLoss && draw == reverseDraw && loss == reverseWin);
+	assert(win > neutralWin && loss < neutralLoss);
+	assert(win + draw + loss == 1000);
+
 	assert(renegade_init() == 0);
 	assert(renegade_init() == 0);
 	renegade_set_hash_mb(1);
@@ -46,6 +57,31 @@ int main() {
 	assert(depth == 2);
 	assert(renegade_push_move(best) == 1);
 	assert(renegade_set_startpos() == 0);
+	renegade_new_game();
+	Search reference;
+	reference.TranspositionTable.SetSize(1, 1);
+	SearchParams params{};
+	params.depth = 3;
+	const Results expected = reference.SearchSinglethreaded(Position(), params);
+	const auto [expectedWin, expectedDraw, expectedLoss] = GetWDL(expected.score, expected.ply);
+	char pv[2048];
+	int actualWin = 0, actualDraw = 0, actualLoss = 0;
+	assert(renegade_search_with_analysis(3, 0, 0, 0, best, sizeof(best), pv, sizeof(pv),
+		&score, &depth, &actualWin, &actualDraw, &actualLoss) == 0);
+	assert(std::strcmp(best, expected.BestMove().ToString(false).c_str()) == 0);
+	std::string expectedPv;
+	for (const Move& move : expected.pv) {
+		if (!expectedPv.empty()) expectedPv += ' ';
+		expectedPv += move.ToString(false);
+	}
+	assert(pv == expectedPv);
+	assert(score == ToCentipawns(expected.score, expected.ply) && depth == expected.depth);
+	assert(actualWin == expectedWin && actualDraw == expectedDraw && actualLoss == expectedLoss);
+	assert(renegade_search_with_analysis(1, 0, 0, 0, best, sizeof(best), pv, 1,
+		&score, &depth, &actualWin, &actualDraw, &actualLoss) == -1);
+	assert(renegade_search_with_analysis(1, 0, 0, 0, best, sizeof(best), pv, sizeof(pv),
+		&score, &depth, nullptr, &actualDraw, &actualLoss) == -1);
+	reference.StopThreads();
 	assert(renegade_search_with_nodes(0, 0, 0, 0, best, sizeof(best), &score, &depth) == -1);
 	assert(renegade_search_with_nodes(2, 0, -1, 0, best, sizeof(best), &score, &depth) == -1);
 	assert(renegade_search_with_nodes(2, 0, 0, -1, best, sizeof(best), &score, &depth) == -1);

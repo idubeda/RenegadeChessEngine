@@ -82,6 +82,8 @@ The bridge retains one engine position and exposes the existing Unity C# interfa
 
 `renegade_search_with_nodes` also accepts 64-bit hard (`nodes`) and soft (`softnodes`) node limits. Zero disables a limit; at least one search limit is required. The hard limit is checked during search, while the soft limit is checked after each completed depth. The first depth completes even when it exceeds a node limit; the limits can be combined with depth and movetime.
 
+`renegade_search_with_analysis` accepts the same limits and returns the final completed principal variation as space-separated UCI moves plus win/draw/loss model estimates per 1000 from the root side to move. It returns an error if an output buffer is too small.
+
 The bridge has no calibrated Elo or playing-strength levels. Device testing and Unity Android packaging are still required.
 
 ## Acknowledgments

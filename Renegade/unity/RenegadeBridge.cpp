@@ -224,8 +224,10 @@ int renegade_search(int depth, int movetime_ms, char* best_move, int buffer_size
 	return renegade_search_with_nodes(depth, movetime_ms, 0, 0, best_move, buffer_size, score_cp, depth_reached);
 }
 
-int renegade_search_with_nodes(int depth, int movetime_ms, int64_t nodes, int64_t softnodes,
-	char* best_move, int buffer_size, int* score_cp, int* depth_reached) {
+namespace {
+int SearchWithNodes(int depth, int movetime_ms, int64_t nodes, int64_t softnodes,
+	char* best_move, int buffer_size, int* score_cp, int* depth_reached,
+	char* pv, int pv_size, int* win, int* draw, int* loss) {
 	if (!best_move || buffer_size < 6 || !score_cp || !depth_reached || depth < 0 || depth > MaxDepth
 		|| movetime_ms < 0 || nodes < 0 || softnodes < 0
 		|| (depth == 0 && movetime_ms == 0 && nodes == 0 && softnodes == 0)) return -1;
@@ -245,9 +247,36 @@ int renegade_search_with_nodes(int depth, int movetime_ms, int64_t nodes, int64_
 	searching.store(false);
 	if (results.BestMove().IsNull() || !CopyString(results.BestMove().ToString(Settings::Chess960), best_move, buffer_size))
 		return -1;
+	if (pv) {
+		std::string line;
+		for (const Move& move : results.pv) {
+			if (!line.empty()) line += ' ';
+			line += move.ToString(Settings::Chess960);
+		}
+		if (!CopyString(line, pv, pv_size)) return -1;
+		const auto [w, d, l] = GetWDL(results.score, results.ply);
+		*win = w;
+		*draw = d;
+		*loss = l;
+	}
 	*score_cp = ToCentipawns(results.score, results.ply);
 	*depth_reached = results.depth;
 	return 0;
+}
+}
+
+int renegade_search_with_nodes(int depth, int movetime_ms, int64_t nodes, int64_t softnodes,
+	char* best_move, int buffer_size, int* score_cp, int* depth_reached) {
+	return SearchWithNodes(depth, movetime_ms, nodes, softnodes, best_move, buffer_size,
+		score_cp, depth_reached, nullptr, 0, nullptr, nullptr, nullptr);
+}
+
+int renegade_search_with_analysis(int depth, int movetime_ms, int64_t nodes, int64_t softnodes,
+	char* best_move, int best_move_size, char* pv, int pv_size,
+	int* score_cp, int* depth_reached, int* win, int* draw, int* loss) {
+	if (!pv || pv_size <= 0 || !win || !draw || !loss) return -1;
+	return SearchWithNodes(depth, movetime_ms, nodes, softnodes, best_move, best_move_size,
+		score_cp, depth_reached, pv, pv_size, win, draw, loss);
 }
 
 int renegade_static_eval_cp() {
