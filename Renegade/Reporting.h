@@ -25,6 +25,6 @@ struct Results {
 	Move BestMove() const;
 };
 
-void PrintInfo(const Results& r);
+void PrintInfo(const Results& r, int multipv = 0);
 void PrintPretty(const Results& r);
 void PrintBestmove(const Move& move);

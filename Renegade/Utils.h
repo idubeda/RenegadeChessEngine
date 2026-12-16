@@ -190,6 +190,7 @@ struct SearchParams {
 	int depth = 0;
 	int movetime = 0;
 	int64_t softnodes = 0;
+	int multipv = 1;
 	// + mate, searchmoves...
 };
 

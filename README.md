@@ -33,6 +33,15 @@ Renegade - like most chess engines - is a command line application implementing 
 
 For advanced users, the engine can also be interacted with using the terminal. Most UCI commands are supported, including limiting search to a specific depth, time limit or node count.
 
+The UCI `MultiPV` option selects 1–256 ranked variations (default 1). The C++ API
+`Search::SearchMultiPVSinglethreaded(const Position&, const SearchParams&, const std::atomic<bool>* = nullptr)`
+uses `SearchParams::multipv` (clamped to 1–256) and returns the last fully completed
+depth as a score-descending `std::vector<Results>`, or an empty vector if no depth
+completed. Each result starts with a distinct legal root move. This API searches on
+one thread regardless of the configured UCI thread count; `SearchSinglethreaded`
+remains a single-PV API. Node and time limits allow the first complete set to finish;
+an explicit stop can interrupt it, in which case no set is returned.
+
 Scores are scaled according to the estimated outcome of the game, an evaluation of 100 centipawns represents a 50% likelihood of winning.
 
 If the engine doesn't receive the `uci` command, it defaults to pretty print outputs (if the compiler supports it):
@@ -83,6 +92,8 @@ The bridge retains one engine position and exposes the existing Unity C# interfa
 `renegade_search_with_nodes` also accepts 64-bit hard (`nodes`) and soft (`softnodes`) node limits. Zero disables a limit; at least one search limit is required. The hard limit is checked during search, while the soft limit is checked after each completed depth. The first depth completes even when it exceeds a node limit; the limits can be combined with depth and movetime.
 
 `renegade_search_with_analysis` accepts the same limits and returns the final completed principal variation as space-separated UCI moves plus win/draw/loss model estimates per 1000 from the root side to move. It returns an error if an output buffer is too small.
+
+`renegade_analyse` accepts the same limits and a MultiPV count from 1 to 256. It returns ranked lines from the last fully completed depth, capped by the number of legal root moves. Each line includes score, depth, and WDL estimates; its UCI moves are returned as a newline-separated list of space-separated PVs. The caller supplies space for the requested number of metadata records and a text buffer. It returns the line count, or -1 for invalid inputs, no legal moves, an insufficient buffer, or search failure. Search leaves the position unchanged and follows the same blocking and threading rules as the other bridge searches.
 
 The bridge has no calibrated Elo or playing-strength levels. Device testing and Unity Android packaging are still required.
 

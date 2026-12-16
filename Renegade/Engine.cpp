@@ -88,6 +88,7 @@ void Engine::Start() {
 			cout << "option name Clear Hash type button" << '\n';
 			cout << "option name Hash type spin default " << HashDefault << " min " << HashMin << " max " << HashMax << '\n';
 			cout << "option name Threads type spin default " << ThreadsDefault << " min " << ThreadsMin << " max " << ThreadsMax << '\n';
+			cout << "option name MultiPV type spin default " << MultiPVDefault << " min " << MultiPVMin << " max " << MultiPVMax << '\n';
 			cout << "option name UCI_ShowWDL type check default " << (ShowWDLDefault ? "true" : "false") << '\n';
 			cout << "option name UCI_Chess960 type check default " << (Chess960Default ? "true" : "false") << '\n';
 			if (IsTuningActive()) PrintTunableParameters();
@@ -244,6 +245,7 @@ void Engine::HandleSetOption(const std::vector<std::string>& parts) {
 		return Trim(value);
 	}();
 
+	searchThreads.StopSearch();
 	// Various options implemented by the engine
 	if (optionName == "clear hash") {
 		searchThreads.ResetState(true);
@@ -255,6 +257,9 @@ void Engine::HandleSetOption(const std::vector<std::string>& parts) {
 	else if (optionName == "threads") {
 		Settings::Threads = std::stoi(optionValue);
 		searchThreads.SetThreadCount(Settings::Threads);
+	}
+	else if (optionName == "multipv") {
+		Settings::MultiPV = std::clamp(std::stoi(optionValue), MultiPVMin, MultiPVMax);
 	}
 	else if (optionName == "uci_chess960") {
 		const std::optional<bool> value = ParseUCIBoolean(optionValue);
@@ -350,6 +355,7 @@ void Engine::HandleGo(const std::vector<std::string>& parts) {
 
 	// Handle search parameters
 	SearchParams params = SearchParams();
+	params.multipv = Settings::MultiPV;
 	for (size_t i = 1; i < parts.size(); i++) {
 
 		if (parts[i] == "infinite") continue;  // default is to assume an unbounded search

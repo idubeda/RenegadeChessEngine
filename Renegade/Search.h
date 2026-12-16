@@ -49,6 +49,8 @@ public:
 	std::thread Thread;
 	int threadId;
 	Results result;
+	std::vector<Results> multiResults;
+	std::vector<Move> excludedRootMoves;
 	bool singlethreaded = false;
 
 	inline bool IsMainThread() const {
@@ -75,6 +77,7 @@ public:
 	void StopSearch();
 	void Loop(ThreadData& t);
 	Results SearchSinglethreaded(const Position& pos, const SearchParams& params, const std::atomic<bool>* stopRequested = nullptr);
+	std::vector<Results> SearchMultiPVSinglethreaded(const Position& pos, const SearchParams& params, const std::atomic<bool>* stopRequested = nullptr);
 	void WaitUntilReady();
 
 #ifdef RENEGADE_DATAGEN
@@ -94,6 +97,8 @@ private:
 	Results AggregateThreadResults() const;
 
 	void SearchMoves(ThreadData& t);
+	void SearchMultiPVMoves(ThreadData& t);
+	void PrintMultiPV(const ThreadData& t);
 	template<bool pvNode> int SearchRecursive(ThreadData& t, int depth, const int level, int alpha, int beta, const bool cutNode);
 	template<bool pvNode> int SearchQuiescence(ThreadData& t, const int level, int alpha, int beta);
 
@@ -107,5 +112,9 @@ private:
 	std::chrono::high_resolution_clock::time_point StartSearchTime;
 	MultiArray<int, 32, 32> LateMoveReductionTable;
 	const std::atomic<bool>* ExternalStop = nullptr;
+	bool MultiPVActive = false;
+	int MultiPVCount = 1;
+	std::atomic<int64_t> MultiPVNodes = 0;
+	std::atomic<bool> MultiPVFirstComplete = false;
 
 };

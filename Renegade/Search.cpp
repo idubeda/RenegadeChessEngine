@@ -57,6 +57,7 @@ Results Search::SearchSinglethreaded(const Position& pos, const SearchParams& pa
 	StartSearchTime = Clock::now();
 	Aborting.store(false);
 	ExternalStop = stopRequested;
+	MultiPVActive = false;
 	TranspositionTable.IncreaseAge();
 	ThreadData& t = Threads.front();
 	t.singlethreaded = true;
@@ -69,6 +70,26 @@ Results Search::SearchSinglethreaded(const Position& pos, const SearchParams& pa
 	t.singlethreaded = false;
 	ExternalStop = nullptr;
 	return t.result;
+}
+
+std::vector<Results> Search::SearchMultiPVSinglethreaded(const Position& pos, const SearchParams& params, const std::atomic<bool>* stopRequested) {
+	StartSearchTime = Clock::now();
+	Aborting.store(false);
+	ExternalStop = stopRequested;
+	MultiPVActive = true;
+	MultiPVCount = std::clamp(params.multipv, MultiPVMin, MultiPVMax);
+	MultiPVNodes.store(0);
+	MultiPVFirstComplete.store(false);
+	TranspositionTable.IncreaseAge();
+	ThreadData& t = Threads.front();
+	t.singlethreaded = true;
+	t.CurrentPosition = pos;
+	Constraints = CalculateConstraints(params, pos.Turn());
+	SearchMultiPVMoves(t);
+	t.singlethreaded = false;
+	ExternalStop = nullptr;
+	MultiPVActive = false;
+	return t.multiResults;
 }
 
 void Search::StartSearch(Position& position, const SearchParams params) {
@@ -87,6 +108,11 @@ void Search::StartSearch(Position& position, const SearchParams params) {
 	}
 
 	Constraints = CalculateConstraints(params, position.Turn());
+	MultiPVCount = std::clamp(params.multipv, MultiPVMin, MultiPVMax);
+	MultiPVActive = MultiPVCount > 1;
+	MultiPVNodes.store(0);
+	MultiPVFirstComplete.store(false);
+	ExternalStop = nullptr;
 
 	// Reduce time for one legal move
 	if (rootLegalMoves.size() == 1 && (params.wtime != 0 || params.btime != 0)) {
@@ -101,6 +127,8 @@ void Search::StartSearch(Position& position, const SearchParams params) {
 	for (ThreadData& t : Threads) {
 		t.CurrentPosition = position;
 		t.result = {};
+		t.multiResults.clear();
+		if (MultiPVActive) t.result.pv = {rootLegalMoves[0].move};
 		t.ResetStatistics();
 	}
 	for (ThreadData& t : Threads) {
@@ -126,7 +154,8 @@ void Search::Loop(ThreadData& t) {
 
 		if (t.Action == ThreadAction::Exit) break;
 		else {
-			SearchMoves(t);
+			if (MultiPVActive) SearchMultiPVMoves(t);
+			else SearchMoves(t);
 			if (t.IsMainThread()) PrintBestmove(t.result.BestMove());
 		}
 
@@ -194,6 +223,20 @@ SearchConstraints Search::CalculateConstraints(const SearchParams params, const 
 
 bool Search::ShouldAbort(const ThreadData& t) {
 	if (ExternalStop && ExternalStop->load(std::memory_order_relaxed)) Aborting.store(true, std::memory_order_relaxed);
+	if (MultiPVActive) {
+		if (Aborting.load(std::memory_order_relaxed)) return true;
+		const bool limitReached =
+			(Constraints.MaxNodes != -1 && MultiPVNodes.load(std::memory_order_relaxed) >= Constraints.MaxNodes) ||
+			(Constraints.SearchTimeMax != -1 &&
+				std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - StartSearchTime).count() >= Constraints.SearchTimeMax);
+		if (limitReached) {
+			// Helpers may stop early, but only the main thread can complete the first reported set.
+			if (!MultiPVFirstComplete.load(std::memory_order_relaxed)) return !t.IsMainThread();
+			Aborting.store(true, std::memory_order_relaxed);
+			return true;
+		}
+		return false;
+	}
 	if (Aborting.load(std::memory_order_relaxed) && (t.RootDepth > 1 || !t.IsMainThread())) return true;
 	if (!t.IsMainThread()) return false; // TODO: ensure limits when multithreaded
 
@@ -213,6 +256,82 @@ bool Search::ShouldAbort(const ThreadData& t) {
 }
 
 // Alpha-beta search routine and handling ---------------------------------------------------------
+
+void Search::PrintMultiPV(const ThreadData& t) {
+	const uint64_t elapsedNs = std::max<int64_t>((Clock::now() - StartSearchTime).count(), 1);
+	const uint64_t nodes = MultiPVNodes.load(std::memory_order_relaxed);
+	for (size_t i = 0; i < t.multiResults.size(); ++i) {
+		Results result = t.multiResults[i];
+		result.nodes = nodes;
+		result.time = elapsedNs / 1'000'000;
+		result.nps = static_cast<uint64_t>(nodes * 1e9 / elapsedNs);
+		result.hashfull = TranspositionTable.GetHashfull();
+		result.threads = static_cast<int>(Threads.size());
+		PrintInfo(result, static_cast<int>(i + 1));
+	}
+}
+
+void Search::SearchMultiPVMoves(ThreadData& t) {
+	t.ResetStatistics();
+	t.ResetPVTable();
+	t.multiResults.clear();
+	t.excludedRootMoves.clear();
+	std::fill(t.ExcludedMoves.begin(), t.ExcludedMoves.end(), NullMove);
+	std::fill(t.CutoffCount.begin(), t.CutoffCount.end(), 0);
+	std::memset(&t.RootNodeCounts, 0, sizeof(t.RootNodeCounts));
+	t.History.ClearRefutations();
+	t.EvalState.Reset(t.CurrentPosition);
+
+	MoveList legalMoves{};
+	t.CurrentPosition.GenerateAllLegalMoves(legalMoves);
+	const int lineCount = std::min(MultiPVCount, static_cast<int>(legalMoves.size()));
+
+	while (lineCount > 0 && !ShouldAbort(t)) {
+		++t.RootDepth;
+		t.SelDepth = 0;
+		t.excludedRootMoves.clear();
+		std::vector<Results> iteration;
+		for (int i = 0; i < lineCount; ++i) {
+			t.ResetPVTable();
+			const int score = SearchRecursive<true>(t, t.RootDepth, 0, NegativeInfinity, PositiveInfinity, false);
+			if (ShouldAbort(t)) break;
+			Results result{};
+			result.score = score;
+			result.depth = t.RootDepth;
+			result.seldepth = t.SelDepth;
+			result.ply = t.CurrentPosition.GetPly();
+			result.pv = t.GeneratePVLine();
+			if (result.pv.empty()) break;
+			t.excludedRootMoves.push_back(result.BestMove());
+			iteration.push_back(std::move(result));
+		}
+		if (static_cast<int>(iteration.size()) != lineCount) break;
+
+		std::stable_sort(iteration.begin(), iteration.end(), [](const Results& a, const Results& b) { return a.score > b.score; });
+		const uint64_t elapsedNs = std::max<int64_t>((Clock::now() - StartSearchTime).count(), 1);
+		const uint64_t nodes = MultiPVNodes.load(std::memory_order_relaxed);
+		for (Results& result : iteration) {
+			result.seldepth = t.SelDepth;
+			result.nodes = nodes;
+			result.time = elapsedNs / 1'000'000;
+			result.nps = static_cast<uint64_t>(nodes * 1e9 / elapsedNs);
+			result.hashfull = TranspositionTable.GetHashfull();
+		}
+		t.multiResults = std::move(iteration);
+		t.result = t.multiResults.front();
+		if (t.IsMainThread()) MultiPVFirstComplete.store(true, std::memory_order_relaxed);
+		if (t.IsMainThread() && !t.singlethreaded) PrintMultiPV(t);
+
+		if ((Constraints.MaxDepth != -1 && t.RootDepth >= Constraints.MaxDepth) || t.RootDepth >= MaxDepth ||
+			(Constraints.SoftNodes != -1 && nodes >= static_cast<uint64_t>(Constraints.SoftNodes)) ||
+			(Constraints.SearchTimeMin != -1 && elapsedNs / 1'000'000 >= static_cast<uint64_t>(Constraints.SearchTimeMin))) break;
+	}
+	t.excludedRootMoves.clear();
+	if (t.IsMainThread() && !t.singlethreaded) {
+		Aborting.store(true);
+		while (ActiveThreadCount.load() > 1) std::this_thread::yield();
+	}
+}
 
 void Search::SearchMoves(ThreadData& t) {
 
@@ -511,6 +630,7 @@ int Search::SearchRecursive(ThreadData& t, int depth, const int level, int alpha
 		if (m == NullMove) break;
 
 		if (m == excludedMove) continue;
+		if (rootNode && MultiPVActive && std::find(t.excludedRootMoves.begin(), t.excludedRootMoves.end(), m) != t.excludedRootMoves.end()) continue;
 		const bool isQuiet = position.IsMoveQuiet(m);
 		legalMoveCount += 1;
 
@@ -597,6 +717,7 @@ int Search::SearchRecursive(ThreadData& t, int depth, const int level, int alpha
 		t.EvalState.PushState(position, m, movedPiece, capturedPiece);
 
 		t.Nodes += 1;
+		if (MultiPVActive) MultiPVNodes.fetch_add(1, std::memory_order_relaxed);
 		failHighCount = 0;
 		int score = NoEval;
 		bool deepen = false;
@@ -639,6 +760,7 @@ int Search::SearchRecursive(ThreadData& t, int depth, const int level, int alpha
 
 		position.PopMove();
 		t.EvalState.PopState();
+		if (MultiPVActive && ShouldAbort(t)) break;
 
 		// Update node count table for the root, this is used for time management
 		if (rootNode) t.RootNodeCounts[m.from][m.to] += t.Nodes - nodesBefore;
@@ -708,7 +830,7 @@ int Search::SearchRecursive(ThreadData& t, int depth, const int level, int alpha
 	}
 
 	// Update evaluation correction history
-	if (!aborting && !singularSearch) {
+	if (!aborting && !singularSearch && !(rootNode && MultiPVActive)) {
 		const bool updateCorrection = [&] {
 			if (inCheck) return false;
 			if (!bestMove.IsNull() && !position.IsMoveQuiet(bestMove)) return false;
@@ -720,7 +842,7 @@ int Search::SearchRecursive(ThreadData& t, int depth, const int level, int alpha
 	}
 
 	// Store node search results into the transposition table
-	if (!aborting && !singularSearch) {
+	if (!aborting && !singularSearch && !(rootNode && MultiPVActive)) {
 		TranspositionTable.Store(hash, depth, bestScore, scoreType, rawEval, bestMove, level, ttPV);
 	}
 
@@ -803,6 +925,7 @@ int Search::SearchQuiescence(ThreadData& t, const int level, int alpha, int beta
 		}
 
 		t.Nodes += 1;
+		if (MultiPVActive) MultiPVNodes.fetch_add(1, std::memory_order_relaxed);
 		const uint8_t movedPiece = position.GetPieceAt(m.from);
 		const uint8_t capturedPiece = position.GetPieceAt(m.to);
 		TranspositionTable.Prefetch(position.ApproximateHashAfterMove(m));
@@ -811,6 +934,7 @@ int Search::SearchQuiescence(ThreadData& t, const int level, int alpha, int beta
 		const int score = -SearchQuiescence<pvNode>(t, level + 1, -beta, -alpha);
 		position.PopMove();
 		t.EvalState.PopState();
+		if (MultiPVActive && ShouldAbort(t)) break;
 
 		if (score > bestScore) {
 			bestScore = score;

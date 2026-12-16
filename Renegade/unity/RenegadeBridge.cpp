@@ -279,6 +279,48 @@ int renegade_search_with_analysis(int depth, int movetime_ms, int64_t nodes, int
 		score_cp, depth_reached, pv, pv_size, win, draw, loss);
 }
 
+int renegade_analyse(int depth, int movetime_ms, int64_t nodes, int64_t softnodes,
+	int multipv, renegade_analysis_line* lines, int line_capacity, char* pvs, int pvs_size) {
+	if (depth < 0 || depth > MaxDepth || movetime_ms < 0 || nodes < 0 || softnodes < 0
+		|| (depth == 0 && movetime_ms == 0 && nodes == 0 && softnodes == 0)
+		|| multipv < 1 || multipv > MaxMoveCount || !lines || line_capacity < multipv
+		|| !pvs || pvs_size <= 0) return -1;
+	std::lock_guard lock(mutex);
+	if (!Ready()) return -1;
+	MoveList moves{};
+	position->GenerateAllLegalMoves(moves);
+	if (moves.size() == 0) return -1;
+	SearchParams params{};
+	params.depth = depth;
+	params.movetime = movetime_ms;
+	params.nodes = nodes;
+	params.softnodes = softnodes;
+	params.multipv = multipv;
+	stopRequested.store(false);
+	searching.store(true);
+	const std::vector<Results> results = search->SearchMultiPVSinglethreaded(*position, params, &stopRequested);
+	searching.store(false);
+	if (results.empty() || results.size() > static_cast<size_t>(multipv)) return -1;
+	std::string output;
+	for (const Results& result : results) {
+		if (result.pv.empty()) return -1;
+		if (!output.empty()) output += '\n';
+		bool first = true;
+		for (const Move& move : result.pv) {
+			if (!first) output += ' ';
+			output += move.ToString(Settings::Chess960);
+			first = false;
+		}
+	}
+	if (!CopyString(output, pvs, pvs_size)) return -1;
+	for (size_t i = 0; i < results.size(); ++i) {
+		const Results& result = results[i];
+		const auto [win, draw, loss] = GetWDL(result.score, result.ply);
+		lines[i] = { ToCentipawns(result.score, result.ply), result.depth, win, draw, loss };
+	}
+	return static_cast<int>(results.size());
+}
+
 int renegade_static_eval_cp() {
 	std::lock_guard lock(mutex);
 	if (!Ready()) return 0;

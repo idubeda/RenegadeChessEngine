@@ -13,12 +13,16 @@ constexpr int HashMax = 1048576;
 constexpr int ThreadsMin = 1;
 constexpr int ThreadsDefault = 1;
 constexpr int ThreadsMax = 1024;
+constexpr int MultiPVMin = 1;
+constexpr int MultiPVDefault = 1;
+constexpr int MultiPVMax = MaxMoveCount;
 constexpr bool Chess960Default = false;
 constexpr bool ShowWDLDefault = true;
 
 namespace Settings {
 	inline int Hash = HashDefault;
 	inline int Threads = ThreadsDefault;
+	inline int MultiPV = MultiPVDefault;
 	inline bool ShowWDL = ShowWDLDefault;
 	inline bool UseUCI = false;
 	inline bool Chess960 = Chess960Default;

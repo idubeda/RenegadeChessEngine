@@ -27,7 +27,7 @@ Move Results::BestMove() const {
 
 // Communicating the search results ---------------------------------------------------------------
 
-void PrintInfo(const Results& r) {
+void PrintInfo(const Results& r, const int multipv) {
 	if (!Settings::UseUCI) {
 		PrintPretty(r);
 		return;
@@ -55,16 +55,11 @@ void PrintInfo(const Results& r) {
 		wdlOutput = " wdl " + std::to_string(w) + " " + std::to_string(d) + " " + std::to_string(l);
 	}
 
-#if defined(_MSC_VER)
-	const std::string output = std::format("info depth {} seldepth {} score {}{} nodes {} nps {} time {} hashfull {} pv{}",
-		r.depth, r.seldepth, score, wdlOutput, r.nodes, r.nps, r.time, r.hashfull, pvString);
-
-#else
 	const std::string output = "info depth " + std::to_string(r.depth) + " seldepth " + std::to_string(r.seldepth)
+		+ (multipv > 0 ? " multipv " + std::to_string(multipv) : "")
 		+ " score " + score + wdlOutput + " nodes " + std::to_string(r.nodes) + " nps " + std::to_string(r.nps)
 		+ " time " + std::to_string(r.time) + " hashfull " + std::to_string(r.hashfull)
 		+ " pv" + pvString;
-#endif
 
 	cout << output << endl;
 }
