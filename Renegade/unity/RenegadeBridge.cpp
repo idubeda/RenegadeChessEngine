@@ -270,8 +270,7 @@ int renegade_context_stop(renegade_context* context) {
 	return 0;
 }
 
-int renegade_init() {
-	std::lock_guard lock(mutex);
+static int InitializeLegacy(int hashMb) {
 	if (position && search) return 0;
 	std::call_once(initialization, [] { GenerateMagicTables(); LoadDefaultNetwork(); });
 	{
@@ -283,13 +282,25 @@ int renegade_init() {
 	}
 	position = std::make_unique<Position>();
 	search = std::make_unique<Search>(false);
-	if (!search->TranspositionTable.TrySetSize(Settings::Hash, 1)) {
+	if (!search->TranspositionTable.TrySetSize(hashMb, 1)) {
 		search->StopThreads();
 		search.reset();
 		position.reset();
 		return RENEGADE_CONTEXT_ALLOCATION_FAILED;
 	}
+	Settings::Hash = hashMb;
 	return 0;
+}
+
+int renegade_init() {
+	std::lock_guard lock(mutex);
+	return InitializeLegacy(Settings::Hash);
+}
+
+int renegade_init_with_hash_mb(int megabytes) {
+	if (megabytes < 1 || megabytes > 256) return RENEGADE_CONTEXT_ERROR;
+	std::lock_guard lock(mutex);
+	return InitializeLegacy(megabytes);
 }
 
 void renegade_shutdown() {

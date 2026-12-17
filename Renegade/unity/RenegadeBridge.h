@@ -7,6 +7,9 @@ extern "C" {
 #endif
 
 int renegade_init(void);
+// Initialize the legacy engine with the requested hash, without first allocating
+// the default hash. If already initialized, leave the existing engine unchanged.
+int renegade_init_with_hash_mb(int megabytes);
 void renegade_shutdown(void);
 void renegade_set_hash_mb(int megabytes);
 int renegade_try_set_hash_mb(int megabytes);

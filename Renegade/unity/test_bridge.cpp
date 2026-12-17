@@ -12,7 +12,7 @@
 int main() {
 #ifdef RENEGADE_TESTING
 	Transpositions::FailNextAllocationForTesting();
-	assert(renegade_init() == RENEGADE_CONTEXT_ALLOCATION_FAILED);
+	assert(renegade_init_with_hash_mb(16) == RENEGADE_CONTEXT_ALLOCATION_FAILED);
 	Transpositions table;
 	const uint64_t testHash = UINT64_C(0x123456789abcdef0);
 	table.Store(testHash, 10, 123, ScoreType::Exact, 0, Move(), 0, false);
@@ -31,7 +31,9 @@ int main() {
 	assert(win > neutralWin && loss < neutralLoss);
 	assert(win + draw + loss == 1000);
 
-	assert(renegade_init() == 0);
+	assert(renegade_init_with_hash_mb(0) == RENEGADE_CONTEXT_ERROR);
+	assert(renegade_init_with_hash_mb(257) == RENEGADE_CONTEXT_ERROR);
+	assert(renegade_init_with_hash_mb(16) == 0);
 	assert(renegade_init() == 0);
 #ifdef RENEGADE_TESTING
 	Transpositions::FailNextAllocationForTesting();
@@ -130,6 +132,16 @@ int main() {
 	assert(renegade_get_fen(fen, sizeof(fen)) == 0);
 	assert(std::strstr(fen, " b ") != nullptr);
 
+	assert(renegade_set_fen("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 42 1") == 0);
+	assert(renegade_push_move("e1g1") == 1);
+	assert(renegade_get_fen(fen, sizeof(fen)) == 0);
+	assert(std::strstr(fen, " - 43 1") != nullptr);
+	assert(renegade_push_move("e8c8") == 1);
+	assert(renegade_get_fen(fen, sizeof(fen)) == 0);
+	assert(std::strstr(fen, " - 44 2") != nullptr);
+
+	assert(renegade_set_startpos() == 0);
+	assert(renegade_push_move("e2e4") == 1);
 	assert(renegade_set_fen("not a fen") == -1);
 	assert(renegade_set_fen("8/8/8/8/8/8/8/8 w - - 0 1") == -1);
 	assert(renegade_set_fen("7k/8/8/8/8/8/8/K7 w K - 0 1") == -1);

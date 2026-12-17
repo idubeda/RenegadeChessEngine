@@ -164,7 +164,7 @@ void Board::ApplyMove(const Move& move, const CastlingConfiguration& castling) {
 
 	// Update counters
 	HalfmoveClock += 1;
-	if (capturedPiece != Piece::None || pieceType == PieceType::Pawn) HalfmoveClock = 0;
+	if ((capturedPiece != Piece::None && !move.IsCastling()) || pieceType == PieceType::Pawn) HalfmoveClock = 0;
 	Turn = !Turn;
 	if (Turn == Side::White) FullmoveClock += 1;
 
