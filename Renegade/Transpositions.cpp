@@ -1,7 +1,12 @@
 #include "Transpositions.h"
+#ifdef RENEGADE_TESTING
+#include <atomic>
+namespace { std::atomic<bool> failNextAllocation{false}; }
+void Transpositions::FailNextAllocationForTesting() { failNextAllocation.store(true); }
+#endif
 
-Transpositions::Transpositions() {
-	SetSize(1, 1); // set an initial size, it will be resized before using
+Transpositions::Transpositions(bool allocateInitial) {
+	if (allocateInitial) SetSize(1, 1);
 }
 
 Transpositions::~Transpositions() {
@@ -95,42 +100,39 @@ void Transpositions::Prefetch(const uint64_t hash) const {
 #endif
 }
 
-void Transpositions::AllocateTable(const uint64_t clusterCount) {
+TranspositionCluster* Transpositions::AllocateTable(const uint64_t clusterCount) {
 	const uint64_t requestedBytes = clusterCount * sizeof(TranspositionCluster);
+#ifdef RENEGADE_TESTING
+	if (failNextAllocation.exchange(false)) return nullptr;
+#endif
+	TranspositionCluster* table = nullptr;
 
 	#if defined(_MSC_VER) || defined(_WIN32)
 		// Windows: just allocate memory, don't bother with memory tricks
-		Table = static_cast<TranspositionCluster*>(_aligned_malloc(requestedBytes, 64));
+		table = static_cast<TranspositionCluster*>(_aligned_malloc(requestedBytes, 64));
 	#elif defined(__ANDROID__)
 		void* memory = nullptr;
 		if (posix_memalign(&memory, 64, requestedBytes) == 0) {
-			Table = static_cast<TranspositionCluster*>(memory);
+			table = static_cast<TranspositionCluster*>(memory);
 		}
 		else {
-			Table = nullptr;
+			table = nullptr;
 		}
 	#elif defined(__linux__) && defined(MADV_HUGEPAGE)
 		// Linux: request transparent huge pages for a possible speed up (if requested size is compatible with that)
 		if (requestedBytes % (2 * 1024 * 1024) == 0) {
-			Table = static_cast<TranspositionCluster*>(std::aligned_alloc(2 * 1024 * 1024, requestedBytes));
-			madvise(Table, requestedBytes, MADV_HUGEPAGE);
+			table = static_cast<TranspositionCluster*>(std::aligned_alloc(2 * 1024 * 1024, requestedBytes));
+			if (table) madvise(table, requestedBytes, MADV_HUGEPAGE);
 		}
 		else {
-			Table = static_cast<TranspositionCluster*>(std::aligned_alloc(64, requestedBytes));
+			table = static_cast<TranspositionCluster*>(std::aligned_alloc(64, requestedBytes));
 		}
 	#else
 		// Fall back if system is not compatible
-		Table = static_cast<TranspositionCluster*>(std::aligned_alloc(64, requestedBytes));
+		table = static_cast<TranspositionCluster*>(std::aligned_alloc(64, requestedBytes));
 	#endif
 
-	// Check if successful
-	if (Table == nullptr) {
-		cout << "Error: failed to allocate memory for the transposition table" << endl;
-		std::terminate();
-	}
-
-	// Set cluster count
-	TableSize = clusterCount;
+	return table;
 }
 
 void Transpositions::FreeTable() {
@@ -140,6 +142,7 @@ void Transpositions::FreeTable() {
 	if (Table != nullptr) std::free(Table);
 #endif
 	TableSize = 0;
+	Table = nullptr;
 }
 
 void Transpositions::IncreaseAge() {
@@ -147,18 +150,36 @@ void Transpositions::IncreaseAge() {
 }
 
 void Transpositions::SetSize(const int megabytes, const int threadCount) {
-	assert(megabytes > 0);
+	if (megabytes > 0 && TableSize != static_cast<uint64_t>(megabytes) * 1024 * 1024 / sizeof(TranspositionCluster))
+		FreeTable();
+	if (!TrySetSize(megabytes, threadCount)) {
+		cout << "Error: failed to allocate memory for the transposition table" << endl;
+		std::terminate();
+	}
+}
+
+bool Transpositions::TrySetSize(const int megabytes, const int threadCount) {
+	if (megabytes <= 0 || threadCount <= 0) return false;
 	const uint64_t clusterCount = static_cast<uint64_t>(megabytes) * 1024 * 1024 / sizeof(TranspositionCluster);
 	if (TableSize != clusterCount) {
+		TranspositionCluster* replacement = AllocateTable(clusterCount);
+		if (!replacement) return false;
 		FreeTable();
-		AllocateTable(clusterCount);
+		Table = replacement;
+		TableSize = clusterCount;
 	}
 	Clear(threadCount);
+	return true;
 }
 
 // Clear entries, potentially in parallel, with as many threads as set to do search
 // This speeds up initialization significantly for large hash sizes
 void Transpositions::Clear(const int threadCount) {
+	if (threadCount == 1) {
+		std::memset(Table, 0, TableSize * sizeof(TranspositionCluster));
+		CurrentGeneration = 0;
+		return;
+	}
 	const uint64_t chunkSize = (TableSize + threadCount - 1) / threadCount; // ceil division
 	std::vector<std::thread> threads;
 

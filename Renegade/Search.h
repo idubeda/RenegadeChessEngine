@@ -67,7 +67,7 @@ public:
 class Search
 {
 public:
-	Search();
+	explicit Search(bool allocateInitialTable = true);
 	void ResetState(const bool clearTT);
 
 	void StartThreads(const int threadCount);

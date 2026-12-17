@@ -8,6 +8,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <new>
 
 void GenerateMagicTables();
 
@@ -18,6 +19,8 @@ namespace {
 	std::unique_ptr<Search> search;
 	std::atomic<bool> stopRequested = false;
 	std::atomic<bool> searching = false;
+	std::mutex variantMutex;
+	int activeContexts = 0;
 
 	bool Ready() {
 		if (position && search) return true;
@@ -118,14 +121,174 @@ namespace {
 	}
 }
 
+struct renegade_context {
+	std::mutex mutex;
+	Position position;
+	Search search{false};
+	std::atomic<bool> stopRequested{false};
+	std::atomic<bool> searching{false};
+	bool prepared = false;
+};
+
+int renegade_context_create(int hash_mb, renegade_context** result) {
+	if (!result) return RENEGADE_CONTEXT_ERROR;
+	*result = nullptr;
+	if (hash_mb < 1 || hash_mb > 256) return RENEGADE_CONTEXT_ERROR;
+	std::call_once(initialization, [] { GenerateMagicTables(); LoadDefaultNetwork(); });
+	std::lock_guard variantLock(variantMutex);
+	if (Settings::Chess960) return RENEGADE_CONTEXT_VARIANT_CONFLICT;
+	auto* context = new (std::nothrow) renegade_context;
+	if (!context) return RENEGADE_CONTEXT_ALLOCATION_FAILED;
+	if (!context->search.TranspositionTable.TrySetSize(hash_mb, 1)) {
+		context->search.StopThreads();
+		delete context;
+		return RENEGADE_CONTEXT_ALLOCATION_FAILED;
+	}
+	++activeContexts;
+	*result = context;
+	return 0;
+}
+
+int renegade_context_destroy(renegade_context* context) {
+	if (!context) return RENEGADE_CONTEXT_ERROR;
+	std::unique_lock lock(context->mutex, std::try_to_lock);
+	if (!lock.owns_lock() || (context->prepared && !context->stopRequested.load())) return RENEGADE_CONTEXT_BUSY;
+	context->search.StopThreads();
+	lock.unlock();
+	delete context;
+	std::lock_guard variantLock(variantMutex);
+	--activeContexts;
+	return 0;
+}
+
+int renegade_context_set_hash_mb(renegade_context* context, int hash_mb) {
+	if (!context || hash_mb < 1 || hash_mb > 256) return RENEGADE_CONTEXT_ERROR;
+	std::unique_lock lock(context->mutex, std::try_to_lock);
+	if (!lock.owns_lock() || context->prepared) return RENEGADE_CONTEXT_BUSY;
+	return context->search.TranspositionTable.TrySetSize(hash_mb, 1)
+		? 0 : RENEGADE_CONTEXT_ALLOCATION_FAILED;
+}
+
+int renegade_context_reset(renegade_context* context) {
+	if (!context) return RENEGADE_CONTEXT_ERROR;
+	std::unique_lock lock(context->mutex, std::try_to_lock);
+	if (!lock.owns_lock() || context->prepared) return RENEGADE_CONTEXT_BUSY;
+	context->position = Position();
+	context->search.ResetState(true);
+	return 0;
+}
+
+int renegade_context_set_fen(renegade_context* context, const char* fen) {
+	if (!context || !fen) return RENEGADE_CONTEXT_ERROR;
+	std::unique_lock lock(context->mutex, std::try_to_lock);
+	if (!lock.owns_lock() || context->prepared) return RENEGADE_CONTEXT_BUSY;
+	const auto parts = Split(fen);
+	if (!ValidateFen(parts)) return RENEGADE_CONTEXT_ERROR;
+	context->position = Position(parts.size() == 4 ? std::string(fen) + " 0 1" : std::string(fen));
+	return 0;
+}
+
+int renegade_context_push(renegade_context* context, const char* move) {
+	if (!context || !ValidMoveString(move)) return RENEGADE_CONTEXT_ERROR;
+	std::unique_lock lock(context->mutex, std::try_to_lock);
+	if (!lock.owns_lock() || context->prepared) return RENEGADE_CONTEXT_BUSY;
+	MoveList moves{};
+	context->position.GenerateAllLegalMoves(moves);
+	for (const ScoredMove& legal : moves) {
+		if (legal.move.ToString(false) == move) {
+			context->position.PushMove(legal.move);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+int renegade_context_get_fen(renegade_context* context, char* buffer, int size) {
+	if (!context) return RENEGADE_CONTEXT_ERROR;
+	std::unique_lock lock(context->mutex, std::try_to_lock);
+	if (!lock.owns_lock() || context->prepared) return RENEGADE_CONTEXT_BUSY;
+	return CopyString(context->position.GetFEN(), buffer, size) ? 0 : RENEGADE_CONTEXT_ERROR;
+}
+
+int renegade_context_prepare(renegade_context* context) {
+	if (!context) return RENEGADE_CONTEXT_ERROR;
+	std::unique_lock lock(context->mutex, std::try_to_lock);
+	if (!lock.owns_lock() || context->prepared) return RENEGADE_CONTEXT_BUSY;
+	context->stopRequested.store(false);
+	context->prepared = true;
+	return 0;
+}
+
+int renegade_context_analyse(renegade_context* context, int depth, int movetime_ms,
+	int64_t nodes, int64_t softnodes, int multipv, renegade_analysis_line* lines,
+	int line_capacity, char* variations, int variations_size) {
+	if (!context || depth < 0 || depth > MaxDepth || movetime_ms < 0 || nodes < 0 || softnodes < 0
+		|| (depth == 0 && movetime_ms == 0 && nodes == 0 && softnodes == 0)
+		|| multipv < 1 || multipv > MaxMoveCount || !lines || line_capacity < multipv
+		|| !variations || variations_size <= 0) return RENEGADE_CONTEXT_ERROR;
+	std::unique_lock lock(context->mutex, std::try_to_lock);
+	if (!lock.owns_lock()) return RENEGADE_CONTEXT_BUSY;
+	if (!context->prepared) return RENEGADE_CONTEXT_ERROR;
+	context->prepared = false;
+	if (context->stopRequested.load()) return RENEGADE_CONTEXT_CANCELLED;
+	SearchParams params{};
+	params.depth = depth;
+	params.movetime = movetime_ms;
+	params.nodes = nodes;
+	params.softnodes = softnodes;
+	params.multipv = multipv;
+	context->searching.store(true);
+	const auto results = context->search.SearchMultiPVSinglethreaded(context->position, params, &context->stopRequested);
+	context->searching.store(false);
+	if (context->stopRequested.load()) return RENEGADE_CONTEXT_CANCELLED;
+	if (results.empty() || results.size() > static_cast<size_t>(multipv)) return RENEGADE_CONTEXT_ERROR;
+	std::string output;
+	for (const Results& result : results) {
+		if (result.pv.empty()) return RENEGADE_CONTEXT_ERROR;
+		if (!output.empty()) output += '\n';
+		for (size_t i = 0; i < result.pv.size(); ++i) {
+			if (i) output += ' ';
+			output += result.pv[i].ToString(false);
+		}
+	}
+	if (!CopyString(output, variations, variations_size)) return RENEGADE_CONTEXT_ERROR;
+	for (size_t i = 0; i < results.size(); ++i) {
+		const auto& result = results[i];
+		const auto [win, draw, loss] = GetWDL(result.score, result.ply);
+		lines[i] = {ToCentipawns(result.score, result.ply), result.depth, win, draw, loss};
+	}
+	return static_cast<int>(results.size());
+}
+
+int renegade_context_is_searching(const renegade_context* context) {
+	return context && context->searching.load() ? 1 : 0;
+}
+
+int renegade_context_stop(renegade_context* context) {
+	if (!context) return RENEGADE_CONTEXT_ERROR;
+	context->stopRequested.store(true);
+	return 0;
+}
+
 int renegade_init() {
 	std::lock_guard lock(mutex);
 	if (position && search) return 0;
 	std::call_once(initialization, [] { GenerateMagicTables(); LoadDefaultNetwork(); });
-	Settings::Chess960 = false;
+	{
+		std::lock_guard variantLock(variantMutex);
+		if (Settings::Chess960) {
+			if (activeContexts != 0) return RENEGADE_CONTEXT_VARIANT_CONFLICT;
+			Settings::Chess960 = false;
+		}
+	}
 	position = std::make_unique<Position>();
-	search = std::make_unique<Search>();
-	search->TranspositionTable.SetSize(Settings::Hash, 1);
+	search = std::make_unique<Search>(false);
+	if (!search->TranspositionTable.TrySetSize(Settings::Hash, 1)) {
+		search->StopThreads();
+		search.reset();
+		position.reset();
+		return RENEGADE_CONTEXT_ALLOCATION_FAILED;
+	}
 	return 0;
 }
 
@@ -137,25 +300,31 @@ void renegade_shutdown() {
 	position.reset();
 }
 
-void renegade_set_hash_mb(int megabytes) {
+int renegade_try_set_hash_mb(int megabytes) {
 	std::lock_guard lock(mutex);
-	if (!Ready()) return;
-	if (megabytes < HashMin || megabytes > HashMax) {
-		std::cerr << "Renegade bridge: invalid hash size" << std::endl;
-		return;
-	}
+	if (!Ready() || megabytes < HashMin || megabytes > HashMax) return RENEGADE_CONTEXT_ERROR;
+	if (!search->TranspositionTable.TrySetSize(megabytes, 1)) return RENEGADE_CONTEXT_ALLOCATION_FAILED;
 	Settings::Hash = megabytes;
-	search->TranspositionTable.SetSize(megabytes, 1);
+	return 0;
+}
+
+void renegade_set_hash_mb(int megabytes) {
+	if (renegade_try_set_hash_mb(megabytes) != 0)
+		std::cerr << "Renegade bridge: failed to change hash size" << std::endl;
+}
+
+int renegade_try_set_chess960(int enabled) {
+	std::lock_guard lock(mutex);
+	if (!Ready() || (enabled != 0 && enabled != 1)) return RENEGADE_CONTEXT_ERROR;
+	std::lock_guard variantLock(variantMutex);
+	if (enabled && activeContexts != 0) return RENEGADE_CONTEXT_VARIANT_CONFLICT;
+	if (Settings::Chess960 != (enabled != 0)) Settings::Chess960 = enabled != 0;
+	return 0;
 }
 
 void renegade_set_chess960(int enabled) {
-	std::lock_guard lock(mutex);
-	if (!Ready()) return;
-	if (enabled != 0 && enabled != 1) {
-		std::cerr << "Renegade bridge: invalid Chess960 setting" << std::endl;
-		return;
-	}
-	Settings::Chess960 = enabled != 0;
+	if (renegade_try_set_chess960(enabled) != 0)
+		std::cerr << "Renegade bridge: failed to change Chess960 mode" << std::endl;
 }
 
 void renegade_new_game() {

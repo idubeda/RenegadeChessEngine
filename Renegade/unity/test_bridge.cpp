@@ -10,6 +10,18 @@
 #include <thread>
 
 int main() {
+#ifdef RENEGADE_TESTING
+	Transpositions::FailNextAllocationForTesting();
+	assert(renegade_init() == RENEGADE_CONTEXT_ALLOCATION_FAILED);
+	Transpositions table;
+	const uint64_t testHash = UINT64_C(0x123456789abcdef0);
+	table.Store(testHash, 10, 123, ScoreType::Exact, 0, Move(), 0, false);
+	TranspositionEntry stored{};
+	assert(table.Probe(testHash, stored, 0) && stored.score == 123);
+	Transpositions::FailNextAllocationForTesting();
+	assert(!table.TrySetSize(2, 1));
+	assert(table.Probe(testHash, stored, 0) && stored.score == 123);
+#endif
 	const auto [neutralWin, neutralDraw, neutralLoss] = GetWDL(0, 64);
 	assert(neutralWin == neutralLoss);
 	assert(neutralWin + neutralDraw + neutralLoss == 1000);
@@ -21,6 +33,86 @@ int main() {
 
 	assert(renegade_init() == 0);
 	assert(renegade_init() == 0);
+#ifdef RENEGADE_TESTING
+	Transpositions::FailNextAllocationForTesting();
+	assert(renegade_try_set_hash_mb(1) == RENEGADE_CONTEXT_ALLOCATION_FAILED);
+	assert(renegade_try_set_hash_mb(1) == 0);
+#endif
+	renegade_context* left = nullptr;
+	renegade_context* right = nullptr;
+	renegade_context* third = nullptr;
+#ifdef RENEGADE_TESTING
+	Transpositions::FailNextAllocationForTesting();
+	assert(renegade_context_create(1, &left) == RENEGADE_CONTEXT_ALLOCATION_FAILED && !left);
+#endif
+	std::thread createLeft([&] { assert(renegade_context_create(1, &left) == 0); });
+	std::thread createRight([&] { assert(renegade_context_create(1, &right) == 0); });
+	createLeft.join();
+	createRight.join();
+	assert(renegade_context_create(1, &third) == 0);
+	assert(renegade_try_set_chess960(1) == RENEGADE_CONTEXT_VARIANT_CONFLICT);
+	assert(renegade_context_push(left, "e2e4") == 1);
+	assert(renegade_context_push(right, "d2d4") == 1);
+	char leftFen[128], rightFen[128];
+	assert(renegade_context_get_fen(left, leftFen, sizeof(leftFen)) == 0);
+	assert(renegade_context_get_fen(right, rightFen, sizeof(rightFen)) == 0);
+	assert(std::strstr(leftFen, "4P3") && std::strstr(rightFen, "3P4"));
+	assert(renegade_context_set_fen(third, "not a fen") == RENEGADE_CONTEXT_ERROR);
+	assert(renegade_context_set_fen(third, leftFen) == 0);
+#ifdef RENEGADE_TESTING
+	Transpositions::FailNextAllocationForTesting();
+	assert(renegade_context_set_hash_mb(left, 2) == RENEGADE_CONTEXT_ALLOCATION_FAILED);
+#endif
+	assert(renegade_context_prepare(left) == 0);
+	assert(renegade_context_set_hash_mb(left, 2) == RENEGADE_CONTEXT_BUSY);
+	assert(renegade_context_destroy(left) == RENEGADE_CONTEXT_BUSY);
+	assert(renegade_context_stop(left) == 0);
+	renegade_analysis_line leftLines[3]{}, rightLines[3]{}, thirdLines[3]{};
+	char leftPvs[6144], rightPvs[6144], thirdPvs[6144];
+	assert(renegade_context_analyse(left, 2, 0, 0, 0, 3, leftLines, 3, leftPvs, sizeof(leftPvs)) == RENEGADE_CONTEXT_CANCELLED);
+	assert(renegade_context_prepare(left) == 0);
+	assert(renegade_context_prepare(right) == 0);
+	assert(renegade_context_prepare(third) == 0);
+	std::thread leftSearch([&] { assert(renegade_context_analyse(left, 3, 0, 0, 0, 3, leftLines, 3, leftPvs, sizeof(leftPvs)) == 3); });
+	std::thread rightSearch([&] { assert(renegade_context_analyse(right, 3, 0, 0, 0, 3, rightLines, 3, rightPvs, sizeof(rightPvs)) == 3); });
+	std::thread thirdSearch([&] { assert(renegade_context_analyse(third, 3, 0, 0, 0, 3, thirdLines, 3, thirdPvs, sizeof(thirdPvs)) == 3); });
+	leftSearch.join();
+	rightSearch.join();
+	thirdSearch.join();
+	assert(leftLines[0].depth == 3 && rightLines[0].depth == 3 && thirdLines[0].depth == 3);
+	assert(renegade_context_set_hash_mb(left, 2) == 0);
+	assert(renegade_context_prepare(left) == 0);
+	assert(renegade_context_prepare(right) == 0);
+	std::atomic<int> contextResult{0};
+	std::atomic<int> rightResult{0};
+	std::thread longSearch([&] {
+		contextResult.store(renegade_context_analyse(left, 0, 30000, 0, 0, 3, leftLines, 3, leftPvs, sizeof(leftPvs)));
+	});
+	std::thread otherSearch([&] {
+		rightResult.store(renegade_context_analyse(right, 0, 30000, 0, 0, 3, rightLines, 3, rightPvs, sizeof(rightPvs)));
+	});
+	const auto contextDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while ((!renegade_context_is_searching(left) || !renegade_context_is_searching(right))
+		&& std::chrono::steady_clock::now() < contextDeadline)
+		std::this_thread::yield();
+	assert(renegade_context_is_searching(left) && renegade_context_is_searching(right));
+	char legacyMove[16];
+	int legacyScore, legacyDepth;
+	assert(renegade_search(2, 0, legacyMove, sizeof(legacyMove), &legacyScore, &legacyDepth) == 0);
+	assert(legacyDepth == 2 && renegade_context_is_searching(left) && renegade_context_is_searching(right));
+	assert(renegade_context_reset(left) == RENEGADE_CONTEXT_BUSY);
+	assert(renegade_context_stop(left) == 0);
+	longSearch.join();
+	assert(contextResult.load() == RENEGADE_CONTEXT_CANCELLED);
+	assert(renegade_context_is_searching(right));
+	assert(renegade_context_stop(right) == 0);
+	otherSearch.join();
+	assert(rightResult.load() == RENEGADE_CONTEXT_CANCELLED);
+	assert(renegade_context_destroy(left) == 0);
+	assert(renegade_context_destroy(right) == 0);
+	assert(renegade_context_prepare(third) == 0);
+	assert(renegade_context_stop(third) == 0);
+	assert(renegade_context_destroy(third) == 0);
 	renegade_set_hash_mb(1);
 	renegade_new_game();
 	assert(renegade_set_startpos() == 0);
@@ -170,6 +262,7 @@ int main() {
 		for (const auto& line : lines) assert(line.depth >= 1 && line.depth == lines[0].depth);
 
 	renegade_set_chess960(1);
+	assert(renegade_context_create(1, &left) == RENEGADE_CONTEXT_VARIANT_CONFLICT && !left);
 	assert(renegade_set_fen("r3k2r/8/8/8/8/8/8/R3K2R w HAha - 0 1") == 0);
 	assert(renegade_get_legal_moves(moves, sizeof(moves)) > 0);
 	assert(std::strstr(moves, "e1h1") != nullptr);

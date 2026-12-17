@@ -3,7 +3,7 @@
 // This is the main search code of Renegade. If you're reading this, you're probably interested in
 // what this engine does under the hood, and I'm happy for that, feel free to try some ideas from here!
 
-Search::Search() {
+Search::Search(bool allocateInitialTable) : TranspositionTable(allocateInitialTable) {
 	constexpr double lmrMultiplier = 0.36 * 256;
 	constexpr double lmrBase = 0.79 * 256;
 	for (int i = 0; i < 32; i++) {

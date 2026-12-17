@@ -46,13 +46,17 @@ static_assert(sizeof(TranspositionCluster) == 64);
 class Transpositions
 {
 public:
-	Transpositions();
+	explicit Transpositions(bool allocateInitial = true);
 	~Transpositions();
 	void Store(const uint64_t hash, const int depth, const int16_t score, const int scoreType, const int16_t rawEval, const Move& bestMove, const int level, const bool ttPv);
 	bool Probe(const uint64_t hash, TranspositionEntry& entry, const int level) const;
 	void Prefetch(const uint64_t hash) const;
 	void IncreaseAge();
 	void SetSize(const int megabytes, const int threadCount);
+	bool TrySetSize(const int megabytes, const int threadCount);
+#ifdef RENEGADE_TESTING
+	static void FailNextAllocationForTesting();
+#endif
 	void Clear(const int threadCount);
 	int GetHashfull() const;
 
@@ -62,7 +66,7 @@ private:
 	uint16_t CurrentGeneration;
 
 	// Handles direct memory allocation and freeing, required for multiplatform and performance reasons:
-	void AllocateTable(const uint64_t clusterCount);
+	static TranspositionCluster* AllocateTable(const uint64_t clusterCount);
 	void FreeTable();
 
 	inline uint64_t GetClusterIndex(const uint64_t hash) const {
